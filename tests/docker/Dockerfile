@@ -23,11 +23,9 @@ USER test
 RUN yay -S criterion --noconfirm
 
 USER root
-RUN git clone https://github.com/paolostivanin/libcotp -b $BRANCH ; \
-    cd libcotp ; \
-    mkdir build && cd $_ ; \
-    cmake .. -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTS=ON -DCOTP_ENABLE_VALIDATION=ON ; \
-    make -j2 ;\
-    ctest --output-on-failure ;\
-    make install
-
+RUN git clone --branch "$BRANCH" https://github.com/paolostivanin/libcotp && \
+    cmake -S libcotp -B libcotp/build -DCMAKE_INSTALL_PREFIX=/usr \
+        -DBUILD_TESTS=ON -DCOTP_ENABLE_VALIDATION=ON && \
+    cmake --build libcotp/build --parallel 2 && \
+    ctest --test-dir libcotp/build --output-on-failure && \
+    cmake --install libcotp/build

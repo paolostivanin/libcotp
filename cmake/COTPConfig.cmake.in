@@ -1,6 +1,20 @@
 @PACKAGE_INIT@
 
-include(CMakeFindDependencyMacro)
+if(@COTP_STATIC@)
+    include(CMakeFindDependencyMacro)
+    function(_cotp_find_backend)
+        list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
+        find_dependency(@COTP_BACKEND_ARGS@)
+        set(_cotp_backend_found TRUE PARENT_SCOPE)
+    endfunction()
+    set(_cotp_backend_found FALSE)
+    _cotp_find_backend()
+    if(NOT _cotp_backend_found)
+        set(COTP_FOUND FALSE)
+        set(COTP_NOT_FOUND_MESSAGE "Static libcotp requires @COTP_BACKEND_ARGS@")
+        return()
+    endif()
+    unset(_cotp_backend_found)
+endif()
 
-# Consumers will link to the exported COTP::cotp target
 include("${CMAKE_CURRENT_LIST_DIR}/cotpTargets.cmake")

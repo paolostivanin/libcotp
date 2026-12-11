@@ -17,9 +17,9 @@ C library for generating one-time passwords:
 
 ## Requirements
 
-- GCC or Clang, CMake ≥ 3.16
+- GCC or Clang, CMake ≥ 3.16 (≥ 3.18 for OpenSSL)
 - One crypto backend:
-  - libgcrypt ≥ 1.8.0 (default)
+  - libgcrypt ≥ 1.8.0 and POSIX threads (default)
   - OpenSSL ≥ 3.0.0
   - MbedTLS 2.x, 3.x or 4.x
 - [Criterion](https://github.com/Snaipe/Criterion) (only for tests)
@@ -77,8 +77,9 @@ and Clang, for all three crypto backends. CI also runs the test suite under
 ASan+UBSan for every backend, smoke-runs each fuzzer, and builds and tests the
 gcrypt backend on 32-bit Debian. The codec and OTP paths are endianness- and
 word-size-independent (`uint64_t`/`uint8_t` arithmetic). On 32-bit/ILP32
-platforms the public API still accepts `long` timestamps/counters, so timestamps
-beyond 2038 are not representable there.
+platforms the legacy `long` signatures and URI counter field have a narrower
+range. The fixed-width generator and validation variants support modern
+timestamps and HOTP counters on those platforms.
 
 MSVC is not a supported build: CMake guards some GCC-only flags, but the
 sources rely on POSIX/GCC features. The volatile-write fallback in
@@ -113,9 +114,7 @@ cc myapp.c $(pkg-config --cflags --libs cotp)
 static consumers should use `pkg-config --static`.
 
 If libcotp was built with `-DCOTP_ENABLE_VALIDATION=ON`, the `COTP::cotp` target
-propagates the `COTP_ENABLE_VALIDATION` define automatically. `cotp.pc` does
-**not**: pkg-config consumers must add `-DCOTP_ENABLE_VALIDATION` to their own
-`CFLAGS` to see the validation prototypes.
+and the `cotp.pc` file both propagate `COTP_ENABLE_VALIDATION` automatically.
 
 ---
 
@@ -185,14 +184,17 @@ the Base32 secret these functions expect.
 
 ### Parameter Constraints
 
-- `base32_secret`: Base32 encoded (may contain spaces). `NULL` is invalid.
+- `base32_secret`: Base32 encoded (may contain spaces), with at least one decoded byte.
+  Any credential previously enrolled with a zero-byte key needs to be enrolled again.
 - `digits`: 4–10 inclusive (`MIN_DIGITS`/`MAX_DIGITS`)
 - `period`: 1–120 seconds inclusive
 - `algo`: `COTP_SHA1`, `COTP_SHA256`, `COTP_SHA512`
 - `counter`: non-negative
 - `timestamp`: non-negative UNIX epoch seconds (`INVALID_COUNTER` otherwise)
 
-Secrets are normalized (spaces removed, lowercase → uppercase).
+Base32 accepts ASCII spaces and lowercase letters in any locale. Use
+`get_hotp_u64` for the full unsigned 64-bit counter range. Use `get_totp_at64`,
+`get_steam_totp_at64`, or `get_yaotp_at64` for signed 64-bit Unix timestamps.
 
 Public functions returning a heap pointer or status code are annotated with
 `__attribute__((warn_unused_result))` (GCC/Clang) so ignoring the return
@@ -224,7 +226,7 @@ const char *cotp_strerror(cotp_error_t err);
 | `NO_ERROR` | Success. From `validate_totp_in_window` / `cotp_ctx_validate_totp`, this means the call ran cleanly but **no offset matched**. |
 | `VALID` | Validation matched. Set **only** by `validate_totp_in_window` and `cotp_ctx_validate_totp`. Other functions never use it. |
 | `WHMAC_ERROR` | Backend crypto error |
-| `WCRYPT_VERSION_MISMATCH` | Crypto backend unusable. Emitted by the **gcrypt** backend when libgcrypt is older than 1.8.0, and by the **MbedTLS 4.x** backend when `psa_crypto_init()` fails. The OpenSSL and MbedTLS 2.x/3.x backends skip the runtime check. |
+| `WCRYPT_VERSION_MISMATCH` | Crypto backend unusable. Emitted by the **gcrypt** backend when initialization fails or libgcrypt is older than 1.8.0, and by the **MbedTLS 4.x** backend when `psa_crypto_init()` fails. The OpenSSL and MbedTLS 2.x/3.x backends skip the runtime check. |
 | `INVALID_B32_INPUT` | Secret not valid Base32 |
 | `INVALID_ALGO` | Unsupported algorithm |
 | `INVALID_PERIOD` | Period not in allowed range |
@@ -236,7 +238,7 @@ const char *cotp_strerror(cotp_error_t err);
 | `EMPTY_STRING` | Input was empty |
 | `INVALID_YAOTP_SECRET_LENGTH` | YAOTP secret too short (decoded length < 26 bytes) |
 | `INVALID_YAOTP_SECRET_CRC` | YAOTP secret's CRC-13 checksum did not verify |
-| `INVALID_YAOTP_PIN` | YAOTP PIN NULL, wrong length, or contains non-digits; also returned when the embedded pin-length nibble decodes to a PIN length outside 4–16 (nibble values 0–2 mean 1–3 and are rejected) |
+| `INVALID_YAOTP_PIN` | YAOTP PIN has the wrong length or contains non-digits; also returned when the embedded pin-length nibble decodes to a PIN length outside 4–16 (nibble values 0–2 mean 1–3 and are rejected) |
 
 Return rules:
 
@@ -321,12 +323,15 @@ Returns:
 - `1` on match within `[-window, +window]` periods (sets `VALID`, and `*matched_delta` to the matching offset)
 - `0` otherwise
 
-`window` is symmetric and clamped to a maximum of `1024`; values above that
-return `INVALID_USER_INPUT`, and `INT_MIN` is rejected explicitly (it cannot be
-negated safely). A negative base timestamp returns `INVALID_COUNTER`. The
+The helper uses the magnitude of `window` for a symmetric range.
+Magnitudes above `1024`, including `INT_MIN`, return `INVALID_USER_INPUT`. A negative base timestamp returns `INVALID_COUNTER`. The
 internal time arithmetic is overflow-safe; deltas whose timestamp would overflow
 `long`, and pre-epoch timestamps (`t < 0`, rejected by the generators), are
 silently skipped. The compare uses constant-time byte comparison.
+`validate_totp_in_window64` accepts a signed 64-bit timestamp.
+
+Validation is stateless. The application must atomically record and reject
+reuse of an accepted time step per credential and rate-limit attempts.
 
 Example — accept a code generated one period in the past with `window=1`:
 
@@ -384,7 +389,7 @@ Behavior:
   A label with an empty issuer (`:bar`) does not count as a label-issuer.
 - Unknown query keys are silently ignored; query segments without `=` are skipped.
 - Numeric values (`digits`, `period`, `counter`) are parsed with `strtol` semantics, so a
-  leading `+` or surrounding whitespace is accepted (e.g. `digits=+6`). Range validation is
+  leading `+` or leading whitespace is accepted (e.g. `digits=+6`). Range validation is
   applied afterwards. Requiring digit-only input would be a compatibility change.
 - Percent-escapes must be complete: a `%` not followed by two hex digits is rejected as
   malformed input. A secret consisting only of ASCII spaces is rejected.
@@ -392,6 +397,12 @@ Behavior:
   securely zeroes `secret` before releasing.
 - `_build` validates fields against the same bounds as `get_hotp` / `get_totp_at` and returns a
   newly allocated, NUL-terminated string the caller must `free()`.
+
+Use `cotp_otpauth_uri_parse_strict` for new provisioning flows that need both
+literal and escaped issuer separators (`:` and `%3A`). It rejects conflicting
+issuers, repeated known parameters, fragments, empty accounts, malformed
+Base32, and digit counts other than 6 or 8. The original parser retains its
+literal separator and issuer precedence for existing stored URIs.
 
 Example:
 
@@ -411,9 +422,9 @@ cotp_otpauth_uri_free(u);
 ## YAOTP (Yandex.Key)
 
 Proprietary OTP scheme used by Yandex 2FA. Produces eight lowercase letters
-(`a`–`z`) every 30 seconds. Algorithm ported from
-[KeeYaOtp](https://github.com/norblik/KeeYaOtp) (the canonical reference);
-matches Yandex servers including the SHA-256 leading-zero quirk.
+(`a`–`z`) every 30 seconds. The implementation uses polynomial reduction over
+GF(2) for the secret checksum and preserves the Yandex SHA-256 leading-zero
+rule. The compatibility tests include published Yandex-format vectors.
 
 ```c
 #define COTP_YAOTP_PERIOD         30
@@ -436,17 +447,19 @@ int   cotp_yaotp_secret_pin_length(const char *base32_secret,
 
 Behavior:
 
-- The `base32_secret` is a Yandex-format blob: base32 of `[16-byte key][8-byte userId][pinLength nibble + 12-bit CRC-13]`.
-  Decoded length must be ≥ 26 bytes. The CRC-13 checksum (polynomial `0x18F3`) is verified before
-  any code is computed; a flipped bit returns `INVALID_YAOTP_SECRET_CRC`.
+- The `base32_secret` is a Yandex-format blob: base32 of `[optional prefix][16-byte key][8-byte userId][pinLength nibble + 12-bit checksum]`.
+  Decoded length must be ≥ 26 bytes. The stored checksum is the low 12 bits of
+  the blob and is compared with the remainder of the preceding bits modulo
+  `0x18F3`. A mismatch returns `INVALID_YAOTP_SECRET_CRC`.
 - The PIN must be ASCII digits, length 4–16, matching the value encoded in the secret. Mismatch
   returns `INVALID_YAOTP_PIN`. Call `cotp_yaotp_secret_pin_length` first if your UI needs to
   size the PIN-entry field.
 - All output parameters are fixed by the algorithm: 30-second period, SHA-256, 8 letters, `a`–`z`
   alphabet. `digits`, `period`, and `algo` from a `cotp_ctx` are **ignored** by the ctx wrappers.
 - Return values: 9-byte heap string on success (caller `free()`s); `NULL` on error with `*err` set.
-- The library does not retain or copy the PIN, but it cannot scrub a `const char *` it doesn't own.
-  Wipe the PIN buffer yourself with `cotp_secure_memzero` after use.
+- The library wipes the temporary PIN copy used for key derivation. The caller
+  should wipe its own PIN buffer with `cotp_secure_memzero` after use.
+  A NULL PIN returns `INVALID_USER_INPUT`.
 
 Example:
 
@@ -494,6 +507,16 @@ spaces are rejected. `track_id` and `uid` are capped at 128 decoded bytes to pre
 URI-bomb allocations, and `_build` enforces the same cap so it cannot emit a URI that
 `_parse` would refuse. `_free` securely zeroes `secret` before releasing.
 
+Use `cotp_yaotp_uri_parse_strict` and `cotp_yaotp_uri_build_strict` to verify the
+secret checksum and its agreement with the declared PIN length.
+
+`cotp_yaotp_uri_import` also accepts 16-byte raw keys from other authenticators,
+including Aegis exports with a Base32 `pin` field. Decode a raw secret to bytes
+and pass it with the PIN to `get_yaotp_raw_at`. An imported PIN is returned in a
+separate heap allocation via the required output argument. Wipe the PIN and
+decoded key before freeing them. Raw keys without a PIN field require a
+`pin_length` value so the caller can prompt for the PIN.
+
 ---
 
 ## Base32 Encoding / Decoding
@@ -516,27 +539,32 @@ Behavior:
 - empty input → empty non-NULL string + `EMPTY_STRING`
 - spaces allowed
 - invalid base32 → `INVALID_B32_INPUT`
-- `is_string_valid_b32` does not allocate; it ignores ASCII spaces
+- `is_string_valid_b32` ignores ASCII spaces and performs an allocation-free syntax check.
+- `base32_decode` reads at most the supplied length and stops at a NUL in that span.
+- `base32_encode` treats a final NUL as a C-string terminator when it is the only NUL.
 
 Example — round-trip a binary buffer:
 
 ```c
-const uint8_t raw[] = { 0xDE, 0xAD, 0xBE, 0xEF };
+const uint8_t raw[] = { 0xDE, 0xAD, 0xBE, 0xEF, 0x00 };
 
 cotp_error_t err;
-char *encoded = base32_encode(raw, sizeof raw, &err);          // "32W353Y="
-uint8_t *decoded = base32_decode(encoded, strlen(encoded), &err);
-// memcmp(raw, decoded, sizeof raw) == 0
+char *encoded = cotp_base32_encode_bytes(raw, sizeof raw, &err);
+if (!encoded) return 1;
+size_t len;
+uint8_t *decoded = cotp_base32_decode_bytes(encoded, strlen(encoded), &len, &err);
+// On success, len == sizeof raw and the trailing zero is preserved.
 free(encoded);
 free(decoded);
 ```
 
-Lenient-mode caveats — the decoder targets the OTP-secret use case, not strict
-RFC 4648 conformance. Callers handling general-purpose Base32 should be aware:
+The byte-counted decoder accepts ASCII Base32 with zero pad bits and valid final
+groups. Padding is optional and lowercase is accepted. The output length
+excludes the extra NUL terminator. The legacy decoder is more permissive:
 
 - Non-zero pad bits in the final group are accepted, not rejected (RFC 4648 §3.5
   strict-mode behavior is not implemented).
-- Embedded NUL bytes silently truncate the input (`strlen` semantics).
+- An embedded NUL terminates decoding within the supplied byte span.
 - Only ASCII space (0x20) is stripped — tabs, newlines, and CRs cause `INVALID_B32_INPUT`.
 - A single base32 character (e.g. `"J"`) is accepted and decodes to a zero-length buffer.
 
@@ -576,9 +604,9 @@ cotp_secure_memzero(secret, sizeof secret - 1);
 
 ```c
 #define COTP_VERSION_MAJOR  4
-#define COTP_VERSION_MINOR  2
-#define COTP_VERSION_PATCH  2
-#define COTP_VERSION_STRING "4.2.2"
+#define COTP_VERSION_MINOR  3
+#define COTP_VERSION_PATCH  0
+#define COTP_VERSION_STRING "4.3.0"
 #define COTP_VERSION_NUMBER /* MAJOR*10000 + MINOR*100 + PATCH */
 ```
 
@@ -610,14 +638,14 @@ so the two cannot drift.
   bytes (e.g. with `base32_encode`) before passing the result to
   `get_steam_totp` / `get_steam_totp_at`. This library does not perform the
   Base64 step.
-- **Minimum secret length**: RFC 6238 §5.1 recommends ≥160-bit shared secrets
-  for SHA1 (20 raw bytes / 32 Base32 characters). The library accepts shorter
-  secrets — pass them at your own cryptographic risk.
-- **Thread safety**: bare functions hold no global state and are safe to call
-  concurrently from multiple threads. `cotp_ctx` is immutable after creation
-  and may be shared. The gcrypt backend performs a one-shot library
-  initialization on the first call; subsequent calls are inert. The MbedTLS 4.x
-  backend calls the idempotent `psa_crypto_init()` before each computation.
+- **Key length**: RFC 4226 requires at least 128 bits for HOTP and recommends
+  160 bits. RFC 6238 recommends TOTP keys as long as the HMAC digest. Libcotp
+  rejects zero-byte keys and accepts shorter nonempty keys for interoperability.
+- **Thread safety**: `cotp_ctx` is immutable after creation and may be shared.
+  Libcotp serializes its own libgcrypt initialization. If the application also
+  configures libgcrypt, finish that initialization before starting concurrent
+  calls. Concurrent PSA operations with Mbed TLS 4.x require a backend built
+  with `MBEDTLS_THREADING_C` and a configured threading implementation.
 - **Secrets in memory**: use `cotp_secure_memzero` (see [Utilities](#utilities))
   to wipe secret strings the caller owns before freeing them. The library
   already scrubs its internal copies.

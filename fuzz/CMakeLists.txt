@@ -8,15 +8,11 @@ endif ()
 set(FUZZ_LIB_FLAGS -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer -g -O1)
 set(FUZZ_HARNESS_FLAGS -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -g)
 
-target_compile_options(cotp PRIVATE ${FUZZ_LIB_FLAGS})
-if (BUILD_SHARED_LIBS)
-    # Static archives have no link step; the harness supplies the sanitizer runtimes.
-    target_link_options(cotp PRIVATE -fsanitize=address,undefined)
-endif ()
+target_compile_options(cotp_fuzz PRIVATE ${FUZZ_LIB_FLAGS})
 
 function(add_cotp_fuzzer name)
     add_executable(${name} ${name}.c)
-    target_link_libraries(${name} PRIVATE cotp)
+    target_link_libraries(${name} PRIVATE cotp_fuzz)
     target_compile_options(${name} PRIVATE ${FUZZ_HARNESS_FLAGS})
     target_link_options(${name} PRIVATE ${FUZZ_HARNESS_FLAGS})
 endfunction()

@@ -1,40 +1,31 @@
-#  Copyright (C) 2011 Felix Geyer <debfx@fobos.de>
-#
-#  This program is free software: you can redistribute it and/or modify
-#  it under the terms of the GNU General Public License as published by
-#  the Free Software Foundation, either version 2 or (at your option)
-#  version 3 of the License.
-#
-#  This program is distributed in the hope that it will be useful,
-#  but WITHOUT ANY WARRANTY; without even the implied warranty of
-#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-#  GNU General Public License for more details.
-#
-#  You should have received a copy of the GNU General Public License
-#  along with this program.  If not, see <http://www.gnu.org/licenses/>.
-
-find_path(GCRYPT_INCLUDE_DIR gcrypt.h)
-
-if(WIN32)
-    set(CMAKE_FIND_LIBRARY_SUFFIXES ".lib" ".dll" ".dll.a")
-endif()
+find_path(GCRYPT_INCLUDE_DIR NAMES gcrypt.h)
 find_library(GCRYPT_LIBRARIES NAMES gcrypt libgcrypt)
 
-mark_as_advanced(GCRYPT_LIBRARIES GCRYPT_INCLUDE_DIR)
-
-if(GCRYPT_INCLUDE_DIR AND EXISTS "${GCRYPT_INCLUDE_DIR}/gcrypt.h")
-    file(STRINGS "${GCRYPT_INCLUDE_DIR}/gcrypt.h" GCRYPT_H REGEX "^#define GCRYPT_VERSION \"[^\"]*\"$")
-    string(REGEX REPLACE "^.*GCRYPT_VERSION \"([0-9]+).*$" "\\1" GCRYPT_VERSION_MAJOR "${GCRYPT_H}")
-    string(REGEX REPLACE "^.*GCRYPT_VERSION \"[0-9]+\\.([0-9]+).*$" "\\1" GCRYPT_VERSION_MINOR  "${GCRYPT_H}")
-    string(REGEX REPLACE "^.*GCRYPT_VERSION \"[0-9]+\\.[0-9]+\\.([0-9]+).*$" "\\1" GCRYPT_VERSION_PATCH "${GCRYPT_H}")
-    set(GCRYPT_VERSION_STRING "${GCRYPT_VERSION_MAJOR}.${GCRYPT_VERSION_MINOR}.${GCRYPT_VERSION_PATCH}")
+if(GCRYPT_INCLUDE_DIR)
+    file(STRINGS "${GCRYPT_INCLUDE_DIR}/gcrypt.h" _gcrypt_header REGEX "^#define GCRYPT_VERSION ")
+    string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" Gcrypt_VERSION "${_gcrypt_header}")
 endif()
 
 include(FindPackageHandleStandardArgs)
 find_package_handle_standard_args(Gcrypt
-    REQUIRED_VARS
-        GCRYPT_LIBRARIES
-        GCRYPT_INCLUDE_DIR
-    VERSION_VAR
-        GCRYPT_VERSION_STRING
-)
+    REQUIRED_VARS GCRYPT_INCLUDE_DIR GCRYPT_LIBRARIES
+    VERSION_VAR Gcrypt_VERSION)
+
+if(Gcrypt_FOUND AND NOT TARGET Gcrypt::Gcrypt)
+    find_package(Threads REQUIRED)
+    add_library(Gcrypt::Gcrypt UNKNOWN IMPORTED)
+    set_target_properties(Gcrypt::Gcrypt PROPERTIES
+        IMPORTED_LOCATION "${GCRYPT_LIBRARIES}"
+        INTERFACE_INCLUDE_DIRECTORIES "${GCRYPT_INCLUDE_DIR}"
+        INTERFACE_LINK_LIBRARIES Threads::Threads)
+    if(GCRYPT_LIBRARIES MATCHES "\\.a$")
+        find_library(GCRYPT_ERROR_LIBRARY NAMES gpg-error)
+        if(NOT GCRYPT_ERROR_LIBRARY)
+            message(FATAL_ERROR "Static libgcrypt requires libgpg-error")
+        endif()
+        set_property(TARGET Gcrypt::Gcrypt APPEND PROPERTY
+            INTERFACE_LINK_LIBRARIES "${GCRYPT_ERROR_LIBRARY}")
+    endif()
+endif()
+
+mark_as_advanced(GCRYPT_INCLUDE_DIR GCRYPT_LIBRARIES GCRYPT_ERROR_LIBRARY)

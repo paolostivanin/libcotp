@@ -76,3 +76,14 @@ Test(alloc_failure, success_path_not_affected) {
     cr_expect_eq (strlen (otp), 7);
     free (otp);
 }
+
+Test(alloc_failure, steam_output_oom) {
+    fail_nmemb = 6;
+    fail_size = 1;
+    cotp_error_t err = NO_ERROR;
+    char *otp = get_steam_totp_at(kSecret, 59, 30, &err);
+    disarm();
+    cr_expect_null(otp);
+    cr_expect_eq(err, MEMORY_ALLOCATION_ERROR);
+    free(otp);
+}

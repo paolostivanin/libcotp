@@ -1,0 +1,1 @@
+otpauth://hotp/Example:alice?counter=0&secret=JBSWY3DPEHPK3PXP

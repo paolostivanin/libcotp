@@ -766,3 +766,47 @@ Test(totp_boundary, test_10_digits_no_sign_artefact) {
     }
     free (K_base32);
 }
+
+Test(otp_fixed_width, full_counter_and_post_2038_timestamp)
+{
+    const char *secret = "AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQT";
+    cotp_error_t err;
+    char *code = get_hotp_u64(secret, UINT64_MAX, 6, COTP_SHA1, &err);
+    cr_assert_not_null(code);
+    cr_expect_str_eq(code, "266461");
+    free(code);
+
+    code = get_totp_at64(secret, INT64_C(2200000000), 6, 30, COTP_SHA1, &err);
+    cr_assert_not_null(code);
+    cr_expect_str_eq(code, "781566");
+    free(code);
+}
+
+Test(otp_secret, reject_zero_decoded_bytes)
+{
+    cotp_error_t err;
+    char *code = get_totp_at("J", 59, 6, 30, COTP_SHA1, &err);
+    cr_expect_null(code);
+    cr_expect_eq(err, INVALID_B32_INPUT);
+    free(code);
+
+    code = get_steam_totp_at(" J ", 59, 30, &err);
+    cr_expect_null(code);
+    cr_expect_eq(err, INVALID_B32_INPUT);
+    free(code);
+}
+
+Test(otp_secret, long_hmac_key)
+{
+    uint8_t key[8192];
+    memset(key, 'a', sizeof(key));
+    cotp_error_t err;
+    char *secret = cotp_base32_encode_bytes(key, sizeof(key), &err);
+    cr_assert_not_null(secret);
+
+    char *code = get_hotp(secret, 0, 6, COTP_SHA512, &err);
+    cr_assert_not_null(code);
+    cr_expect_str_eq(code, "165993");
+    free(code);
+    free(secret);
+}

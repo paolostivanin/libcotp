@@ -371,3 +371,44 @@ Test(otpauth, parse_empty_label_issuer_does_not_shadow_query_issuer) {
     cr_expect_str_eq (u->account, "alice");
     cotp_otpauth_uri_free (u);
 }
+
+Test(otpauth, strict_parser_distinguishes_encoded_separator_from_legacy_label)
+{
+    const char *uri = "OTPAUTH://totp/Example%3a%20alice?secret=JBSWY3DPEHPK3PXP&issuer=Example";
+    cotp_error_t err;
+    cotp_otpauth_uri *u = cotp_otpauth_uri_parse_strict(uri, &err);
+    cr_assert_not_null(u);
+    cr_expect_str_eq(u->account, "alice");
+    cr_expect_str_eq(u->issuer, "Example");
+    cotp_otpauth_uri_free(u);
+
+    u = cotp_otpauth_uri_parse(uri, &err);
+    cr_assert_not_null(u);
+    cr_expect_str_eq(u->account, "Example: alice");
+    cotp_otpauth_uri_free(u);
+}
+
+Test(otpauth, reject_ambiguous_strict_provisioning)
+{
+    const char *invalid[] = {
+        "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Other",
+        "otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP#unexpected",
+        "otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP&digits=6&DIGITS=8",
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+        cotp_error_t err;
+        cotp_otpauth_uri *u = cotp_otpauth_uri_parse_strict(invalid[i], &err);
+        cr_expect_null(u);
+        cr_expect_eq(err, INVALID_USER_INPUT);
+        cotp_otpauth_uri_free(u);
+    }
+}
+
+Test(otpauth, rejects_key_with_no_bytes)
+{
+    cotp_error_t err;
+    cotp_otpauth_uri *u = cotp_otpauth_uri_parse("otpauth://totp/alice?secret=J", &err);
+    cr_expect_null(u);
+    cr_expect_eq(err, INVALID_B32_INPUT);
+    cotp_otpauth_uri_free(u);
+}

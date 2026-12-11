@@ -9,7 +9,7 @@ Test(b32_encode_test, null_input) {
 
     char *ek = base32_encode (k, 5, &err);
 
-    cr_expect_null (ek, "%s");
+    cr_expect_null (ek);
 }
 
 
@@ -122,7 +122,7 @@ Test(b32_encode_test, b32_encode_input_exceeded) {
     size_t len = 65*1024*1024;
 
     char *ek = base32_encode (k, len, &err);
-    cr_expect_null (ek, "%s");
+    cr_expect_null (ek);
     cr_expect_eq (err, INVALID_USER_INPUT);
 }
 

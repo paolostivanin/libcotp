@@ -22,6 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         language: [ 'cpp' ]
+        backend: [ gcrypt, openssl, mbedtls ]
         # CodeQL supports [ 'cpp', 'csharp', 'go', 'java', 'javascript', 'python', 'ruby' ]
         # Learn more about CodeQL language support at https://aka.ms/codeql-docs/language-support
 
@@ -30,19 +31,18 @@ jobs:
       uses: actions/checkout@v4
 
     - name: Initialize CodeQL
-      uses: github/codeql-action/init@v3
+      uses: github/codeql-action/init@v4
       with:
         languages: ${{ matrix.language }}
 
     - name: Install Dependencies
       run: |
-        sudo apt update && DEBIAN_FRONTEND=noninteractive sudo apt -y install gcc cmake libgcrypt20-dev
+        sudo apt update && DEBIAN_FRONTEND=noninteractive sudo apt -y install gcc cmake libgcrypt20-dev libssl-dev libmbedtls-dev
 
     - name: Build
       run: |
-       mkdir build && cd $_
-       cmake ..
-       make
+       cmake -S . -B build -DCOTP_ENABLE_VALIDATION=ON -DHMAC_WRAPPER=${{ matrix.backend }}
+       cmake --build build --parallel
 
     - name: Perform CodeQL Analysis
-      uses: github/codeql-action/analyze@v3
+      uses: github/codeql-action/analyze@v4

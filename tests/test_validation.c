@@ -198,4 +198,22 @@ Test(validation, test_overflow_guard_large_timestamp) {
     free (K_base32);
 }
 
+Test(validation, fixed_width_and_malformed_mismatch)
+{
+    const char *secret = "AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQT";
+    cotp_error_t err;
+    int delta = 99;
+    int matched = validate_totp_in_window64("781566", secret, INT64_C(2200000030),
+                                           6, 30, COTP_SHA1, 1, &delta, &err);
+    cr_expect_eq(matched, 1);
+    cr_expect_eq(delta, -1);
+    cr_expect_eq(err, VALID);
+
+    matched = validate_totp_in_window64("malformed", secret, INT64_C(2200000030),
+                                       6, 30, COTP_SHA1, 1024, &delta, &err);
+    cr_expect_eq(matched, 0);
+    cr_expect_eq(delta, 0);
+    cr_expect_eq(err, NO_ERROR);
+}
+
 #endif // COTP_ENABLE_VALIDATION

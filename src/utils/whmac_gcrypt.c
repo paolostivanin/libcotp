@@ -1,4 +1,5 @@
 #include <gcrypt.h>
+#include <pthread.h>
 #include "../whmac.h"
 #include "../cotp.h"
 
@@ -9,17 +10,19 @@ struct whmac_handle_s {
     int algo;
 };
 
-int
-whmac_check (void)
+static pthread_once_t init_once = PTHREAD_ONCE_INIT;
+static int version_ok;
+
+static void check_version(void)
 {
-    if (!gcry_control (GCRYCTL_INITIALIZATION_FINISHED_P)) {
-        if (!gcry_check_version ("1.8.0")) {
-            return -1;
-        }
-        gcry_control (GCRYCTL_DISABLE_SECMEM, 0);
-        gcry_control (GCRYCTL_INITIALIZATION_FINISHED, 0);
-    }
-    return 0;
+    version_ok = gcry_check_version("1.8.0") != NULL;
+}
+
+int
+whmac_check(void)
+{
+    if (pthread_once(&init_once, check_version) != 0) return -1;
+    return version_ok ? 0 : -1;
 }
 
 size_t

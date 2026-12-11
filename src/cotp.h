@@ -12,9 +12,9 @@
 #endif
 
 #define COTP_VERSION_MAJOR  4
-#define COTP_VERSION_MINOR  2
-#define COTP_VERSION_PATCH  2
-#define COTP_VERSION_STRING "4.2.2"
+#define COTP_VERSION_MINOR  3
+#define COTP_VERSION_PATCH  0
+#define COTP_VERSION_STRING "4.3.0"
 #define COTP_VERSION_NUMBER ((COTP_VERSION_MAJOR * 10000) + (COTP_VERSION_MINOR * 100) + COTP_VERSION_PATCH)
 
 #define COTP_SHA1   0
@@ -63,7 +63,8 @@ extern "C" {
  * Validates a user-provided TOTP code within a symmetric time window (in periods) around a timestamp.
  * Returns 1 if it matches for any offset in [-window, +window], 0 otherwise.
  * On success and match, sets matched_delta to the offset that matched (may be 0). On general failure, returns 0 and sets err_code.
- * `window` is clamped to a maximum of 1024 periods; values above that return INVALID_USER_INPUT.
+ * Negative windows use their magnitude. Magnitudes above 1024 return INVALID_USER_INPUT.
+ * This helper is stateless. Verifiers must enforce single use and rate limiting.
  */
 COTP_API COTP_WUR int validate_totp_in_window(const char* user_code,
                             const char* base32_encoded_secret,
@@ -88,6 +89,11 @@ COTP_API COTP_WUR int cotp_ctx_validate_totp(cotp_ctx* ctx,
                             int           window,
                             int*          matched_delta,
                             cotp_error_t* err);
+/** Fixed-width variant that accepts timestamps through INT64_MAX. */
+COTP_API COTP_WUR int validate_totp_in_window64(const char *user_code, const char *secret,
+    int64_t timestamp, int digits, int period, int algo, int window,
+    int *matched_delta, cotp_error_t *err);
+
 #endif
 
 /**
@@ -147,13 +153,24 @@ COTP_API COTP_WUR char    *base32_encode     (const uint8_t *user_data,
 /**
  * base32_decode
  *
- * Ownership: returns a newly allocated buffer of length data_len_out on success; caller must free() it.
- * The returned data preserves the input NUL when the original encoded content represented it.
+ * Reads at most data_len characters, stopping early at a NUL in that span.
+ * Returns a heap buffer with decoded bytes followed by a NUL. The caller must free() it.
+ * Use cotp_base32_decode_bytes for an explicit decoded length.
  * On error: returns NULL and sets err_code.
  */
 COTP_API COTP_WUR uint8_t *base32_decode     (const char   *user_data_untrimmed,
                             size_t        data_len,
                             cotp_error_t *err_code);
+
+/** Encode exactly len bytes, including any NULs. Caller frees the result. */
+COTP_API COTP_WUR char *cotp_base32_encode_bytes(const uint8_t *data, size_t len, cotp_error_t *err);
+
+/** Decode exactly len ASCII characters. Accepts padded or unpadded Base32 with zero
+ * pad bits, including lowercase. Whitespace and NUL in the input span are invalid.
+ * Caller frees the result. out_len, if supplied, excludes the extra terminating NUL.
+ */
+COTP_API COTP_WUR uint8_t *cotp_base32_decode_bytes(const char *text, size_t len,
+                                                   size_t *out_len, cotp_error_t *err);
 
 /**
  * is_string_valid_b32
@@ -225,15 +242,15 @@ COTP_API COTP_WUR char    *get_steam_totp_at (const char   *base32_encoded_secre
  *
  * Generates a YAOTP (Yandex.Key) code: 8 lowercase letters from alphabet 'a'..'z', period 30 s.
  * The secret must be a base32-encoded Yandex-format blob (key + userId + pinLength + CRC-13);
- * its decoded length is fixed at 26 bytes. The PIN must be a NUL-terminated string of ASCII
+ * its decoded length is at least 26 bytes. The PIN must be a NUL-terminated string of ASCII
  * digits whose length matches the value encoded inside the secret (see cotp_yaotp_secret_pin_length).
  *
  * Ownership: returns a newly allocated 9-byte NUL-terminated code; caller must free().
  * On error: returns NULL and sets err_code (INVALID_YAOTP_SECRET_LENGTH / _CRC, INVALID_YAOTP_PIN,
  * INVALID_B32_INPUT, MEMORY_ALLOCATION_ERROR, WHMAC_ERROR).
  *
- * The caller owns the PIN buffer. libcotp does not copy or retain it, but it cannot scrub a
- * `const char *` it does not own — the caller should cotp_secure_memzero() the PIN after use.
+ * The caller owns the PIN buffer and should wipe it after use. libcotp wipes
+ * its temporary PIN copy during key derivation.
  */
 COTP_API COTP_WUR char    *get_yaotp         (const char   *base32_encoded_secret,
                             const char   *pin,
@@ -243,6 +260,20 @@ COTP_API COTP_WUR char    *get_yaotp_at      (const char   *base32_encoded_secre
                             const char   *pin,
                             long          timestamp,
                             cotp_error_t *err_code);
+
+/** Fixed-width OTP generators. Timestamps are non-negative UNIX seconds. */
+COTP_API COTP_WUR char *get_hotp_u64(const char *secret, uint64_t counter,
+                                   int digits, int algo, cotp_error_t *err);
+COTP_API COTP_WUR char *get_totp_at64(const char *secret, int64_t timestamp,
+                                    int digits, int period, int algo, cotp_error_t *err);
+COTP_API COTP_WUR char *get_steam_totp_at64(const char *secret, int64_t timestamp,
+                                          int period, cotp_error_t *err);
+COTP_API COTP_WUR char *get_yaotp_at64(const char *secret, const char *pin,
+                                     int64_t timestamp, cotp_error_t *err);
+
+/** Generate a YAOTP code from an exactly 16-byte raw key and a 4–16 digit PIN. */
+COTP_API COTP_WUR char *get_yaotp_raw_at(const uint8_t *key, size_t key_len, const char *pin,
+                                       int64_t timestamp, cotp_error_t *err);
 
 /**
  * cotp_yaotp_secret_pin_length
@@ -292,6 +323,12 @@ typedef struct {
  */
 COTP_API COTP_WUR cotp_otpauth_uri *cotp_otpauth_uri_parse (const char    *uri,
                                                            cotp_error_t  *err);
+
+/** Parse an account label with either separator form from the Google Key URI format.
+ * Rejects conflicting issuers, duplicate known parameters, fragments, empty accounts,
+ * malformed Base32, and digit counts other than 6 or 8.
+ */
+COTP_API COTP_WUR cotp_otpauth_uri *cotp_otpauth_uri_parse_strict(const char *uri, cotp_error_t *err);
 
 /**
  * cotp_otpauth_uri_build
@@ -350,6 +387,16 @@ COTP_API COTP_WUR char *cotp_yaotp_uri_build (const cotp_yaotp_uri *u,
  * `secret` field before freeing.
  */
 COTP_API void cotp_yaotp_uri_free (cotp_yaotp_uri *u);
+
+/** Validate the checksummed secret and require agreement with the URI PIN length. */
+COTP_API COTP_WUR cotp_yaotp_uri *cotp_yaotp_uri_parse_strict(const char *uri, cotp_error_t *err);
+COTP_API COTP_WUR char *cotp_yaotp_uri_build_strict(const cotp_yaotp_uri *u, cotp_error_t *err);
+
+/** Import a checksummed secret or a 16-byte raw key. An optional Base32 `pin` field
+ * is decoded into a separate allocation. Pass a non-NULL output pointer, initialized
+ * by this function. If a PIN is returned, wipe it before freeing it.
+ */
+COTP_API COTP_WUR cotp_yaotp_uri *cotp_yaotp_uri_import(const char *uri, char **pin, cotp_error_t *err);
 
 #ifdef __cplusplus
 }

@@ -230,3 +230,16 @@ Test(yaotp, null_err_code_ok) {
     cr_expect_str_eq (code, "oactmacq");
     free (code);
 }
+
+Test(yaotp, polynomial_remainder_and_leading_zero_key_derivation)
+{
+    cotp_error_t err;
+    int len = cotp_yaotp_secret_pin_length("RZ2N2NKDZB4V4BIXNCXC6F3ZB2M4A6BAWQMUVQG4BU======", &err);
+    cr_expect_eq(len, 14);
+    cr_expect_eq(err, NO_ERROR);
+
+    char *code = get_yaotp_at64(kSecret4, "0261", INT64_C(1581064020), &err);
+    cr_assert_not_null(code);
+    cr_expect_str_eq(code, "ebtdqhwy");
+    free(code);
+}

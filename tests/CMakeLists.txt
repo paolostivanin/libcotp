@@ -42,12 +42,11 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clan
     # SOURCE_FILES paths are relative to the top-level source dir.
     set(_cotp_sources_abs "")
     foreach(_cotp_src IN LISTS SOURCE_FILES)
-        list(APPEND _cotp_sources_abs "${CMAKE_SOURCE_DIR}/${_cotp_src}")
+        list(APPEND _cotp_sources_abs "${cotp_SOURCE_DIR}/${_cotp_src}")
     endforeach()
     add_executable (test_alloc_failure test_alloc_failure.c ${_cotp_sources_abs})
     target_include_directories (test_alloc_failure PRIVATE
-        ${CMAKE_SOURCE_DIR}/src
-        ${HMAC_INCLUDE_DIR})
+        ${cotp_SOURCE_DIR}/src)
     target_link_libraries (test_alloc_failure PRIVATE criterion ${HMAC_LIBRARIES})
     target_link_options (test_alloc_failure PRIVATE "LINKER:--wrap=calloc")
     if (HAVE_EXPLICIT_BZERO)

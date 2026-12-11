@@ -14,6 +14,7 @@
 
 #include "../whmac.h"
 #include "../cotp.h"
+#include "secure_zero.h"
 
 typedef struct whmac_handle_s whmac_handle_t;
 
@@ -102,7 +103,18 @@ whmac_setkey (whmac_handle_t      *hd,
     psa_set_key_algorithm (&attributes, hd->alg);
     psa_set_key_type (&attributes, PSA_KEY_TYPE_HMAC);
 
-    psa_status_t status = psa_import_key (&attributes, buffer, buflen, &(hd->key));
+    unsigned char hashed[64];
+    size_t block_size = hd->algo == COTP_SHA512 ? 128u : 64u;
+    psa_status_t status = PSA_SUCCESS;
+    if (buflen > block_size) {
+        status = psa_hash_compute(psa_hash_algo[hd->algo], buffer, buflen,
+                                  hashed, sizeof(hashed), &buflen);
+        buffer = hashed;
+    }
+    if (status == PSA_SUCCESS) {
+        status = psa_import_key(&attributes, buffer, buflen, &hd->key);
+    }
+    cotp_secure_memzero(hashed, sizeof(hashed));
     psa_reset_key_attributes (&attributes);
     if (status != PSA_SUCCESS) {
         return WHMAC_ERROR;

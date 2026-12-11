@@ -289,3 +289,48 @@ Test(yaotp_uri, track_id_uid_128_byte_cap) {
     cr_expect_null (cotp_yaotp_uri_parse (uri, &err));
     cr_expect_eq (err, INVALID_USER_INPUT);
 }
+
+Test(yaotp_uri, strict_metadata_agreement)
+{
+    cotp_error_t err;
+    const char *uri =
+        "otpauth://yaotp/user?secret=LA2V6KMCGYMWWVEW64RNP3JA3IAAAAAAHTSG4HRZPI&pin_length=5";
+    cotp_yaotp_uri *u = cotp_yaotp_uri_parse(uri, &err);
+    cr_assert_not_null(u);
+    char *built = cotp_yaotp_uri_build_strict(u, &err);
+    cr_expect_null(built);
+    cr_expect_eq(err, INVALID_YAOTP_PIN);
+    free(built);
+    cotp_yaotp_uri_free(u);
+
+    u = cotp_yaotp_uri_parse_strict(uri, &err);
+    cr_expect_null(u);
+    cr_expect_eq(err, INVALID_YAOTP_PIN);
+    cotp_yaotp_uri_free(u);
+}
+
+Test(yaotp_uri, import_raw_seed_and_pin)
+{
+    const char *uri = "otpauth://yaotp/user?secret=LA2V6KMCGYMWWVEW64RNP3JA3I&pin=G42TQNQ";
+    char *pin;
+    cotp_error_t err;
+    cotp_yaotp_uri *u = cotp_yaotp_uri_import(uri, &pin, &err);
+    cr_assert_not_null(u);
+    cr_assert_not_null(pin);
+    cr_expect_eq(u->pin_length, 4);
+    cr_expect_str_eq(pin, "7586");
+
+    size_t bytes;
+    uint8_t *key = cotp_base32_decode_bytes(u->secret, strlen(u->secret), &bytes, &err);
+    cr_assert_not_null(key);
+    char *code = get_yaotp_raw_at(key, bytes, pin, INT64_C(1581064020), &err);
+    cr_assert_not_null(code);
+    cr_expect_str_eq(code, "oactmacq");
+
+    cotp_secure_memzero(key, bytes);
+    cotp_secure_memzero(pin, strlen(pin));
+    free(code);
+    free(key);
+    free(pin);
+    cotp_yaotp_uri_free(u);
+}

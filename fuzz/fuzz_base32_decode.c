@@ -3,21 +3,20 @@
 #include <string.h>
 #include "cotp.h"
 
-int LLVMFuzzerTestOneInput (const uint8_t *data, size_t size) {
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
     if (size > 4096) return 0;
-    char *s = malloc (size + 1);
+    uint8_t *decoded = base32_decode((const char *)data, size, NULL);
+    free(decoded);
+    decoded = cotp_base32_decode_bytes((const char *)data, size, NULL, NULL);
+    free(decoded);
+
+    char *s = malloc(size + 1);
     if (!s) return 0;
-    memcpy (s, data, size);
+    memcpy(s, data, size);
     s[size] = '\0';
-
-    cotp_error_t err;
-    uint8_t *out = base32_decode (s, size + 1, &err);
-    free (out);
-
-    // Also exercise the no-trailing-NUL path
-    out = base32_decode (s, size, &err);
-    free (out);
-
-    free (s);
+    decoded = base32_decode(s, size + 1, NULL);
+    free(decoded);
+    free(s);
     return 0;
 }

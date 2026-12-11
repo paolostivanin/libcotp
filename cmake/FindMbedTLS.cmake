@@ -1,130 +1,35 @@
-#***************************************************************************
-#                                  _   _ ____  _
-#  Project                     ___| | | |  _ \| |
-#                             / __| | | | |_) | |
-#                            | (__| |_| |  _ <| |___
-#                             \___|\___/|_| \_\_____|
-#
-# Copyright (C) Daniel Stenberg, <daniel@haxx.se>, et al.
-#
-# This software is licensed as described in the file COPYING, which
-# you should have received as part of this distribution. The terms
-# are also available at https://curl.se/docs/copyright.html.
-#
-# You may opt to use, copy, modify, merge, publish, distribute and/or sell
-# copies of the Software, and permit persons to whom the Software is
-# furnished to do so, under the terms of the COPYING file.
-#
-# This software is distributed on an "AS IS" basis, WITHOUT WARRANTY OF ANY
-# KIND, either express or implied.
-#
-# SPDX-License-Identifier: curl
-#
-###########################################################################
-# Find the mbedtls library
-#
-# Input variables:
-#
-# MBEDTLS_INCLUDE_DIR   The mbedtls include directory
-# MBEDTLS_INCLUDE_DIRS  The mbedtls include directory (deprecated)
-# MBEDTLS_LIBRARY       Path to mbedtls library
-# MBEDX509_LIBRARY      Path to mbedx509 library
-# MBEDCRYPTO_LIBRARY    Path to mbedcrypto library
-#
-# Result variables:
-#
-# MBEDTLS_FOUND         System has mbedtls
-# MBEDTLS_INCLUDE_DIRS  The mbedtls include directories
-# MBEDTLS_LIBRARIES     The mbedtls library names
-# MBEDTLS_VERSION       Version of mbedtls
+find_path(MBEDTLS_INCLUDE_DIR NAMES mbedtls/version.h mbedtls/build_info.h
+    HINTS ${MBEDTLS_INCLUDE_DIRS})
 
-if(DEFINED MBEDTLS_INCLUDE_DIRS AND NOT DEFINED MBEDTLS_INCLUDE_DIR)
-    message(WARNING "MBEDTLS_INCLUDE_DIRS is deprecated, use MBEDTLS_INCLUDE_DIR instead.")
-    set(MBEDTLS_INCLUDE_DIR "${MBEDTLS_INCLUDE_DIRS}")
-    unset(MBEDTLS_INCLUDE_DIRS)
-endif()
-
-if(CURL_USE_PKGCONFIG)
-    find_package(PkgConfig QUIET)
-    pkg_check_modules(PC_MBEDTLS "mbedtls")
-endif()
-
-find_path(MBEDTLS_INCLUDE_DIR NAMES "mbedtls/ssl.h"
-        HINTS
-        ${PC_MBEDTLS_INCLUDEDIR}
-        ${PC_MBEDTLS_INCLUDE_DIRS}
-)
-
-find_library(MBEDTLS_LIBRARY NAMES "mbedtls"
-        HINTS
-        ${PC_MBEDTLS_LIBDIR}
-        ${PC_MBEDTLS_LIBRARY_DIRS}
-)
-find_library(MBEDX509_LIBRARY NAMES "mbedx509"
-        HINTS
-        ${PC_MBEDTLS_LIBDIR}
-        ${PC_MBEDTLS_LIBRARY_DIRS}
-)
-find_library(MBEDCRYPTO_LIBRARY NAMES "mbedcrypto"
-        HINTS
-        ${PC_MBEDTLS_LIBDIR}
-        ${PC_MBEDTLS_LIBRARY_DIRS}
-)
-# MbedTLS 4.0 split crypto into TF-PSA-Crypto; the PSA symbols the mbedtls backend
-# needs live in libtfpsacrypto. Optional: absent on 2.x/3.x (those keep the legacy
-# path), and some 4.x packages still re-export PSA from libmbedcrypto.
-find_library(TFPSACRYPTO_LIBRARY NAMES "tfpsacrypto"
-        HINTS
-        ${PC_MBEDTLS_LIBDIR}
-        ${PC_MBEDTLS_LIBRARY_DIRS}
-)
-
-if(PC_MBEDTLS_VERSION)
-    set(MBEDTLS_VERSION ${PC_MBEDTLS_VERSION})
-elseif(MBEDTLS_INCLUDE_DIR)
-    if(EXISTS "${MBEDTLS_INCLUDE_DIR}/mbedtls/build_info.h")  # 3.x
-        set(_version_header "${MBEDTLS_INCLUDE_DIR}/mbedtls/build_info.h")
-    elseif(EXISTS "${MBEDTLS_INCLUDE_DIR}/mbedtls/version.h")  # 2.x
-        set(_version_header "${MBEDTLS_INCLUDE_DIR}/mbedtls/version.h")
+if(MBEDTLS_INCLUDE_DIR)
+    if(EXISTS "${MBEDTLS_INCLUDE_DIR}/mbedtls/build_info.h")
+        set(_mbedtls_version_header build_info.h)
     else()
-        unset(_version_header)
+        set(_mbedtls_version_header version.h)
     endif()
-    if(_version_header)
-        set(_version_regex "#[\t ]*define[\t ]+MBEDTLS_VERSION_STRING[\t ]+\"([0-9.]+)\"")
-        file(STRINGS "${_version_header}" _version_str REGEX "${_version_regex}")
-        string(REGEX REPLACE "${_version_regex}" "\\1" _version_str "${_version_str}")
-        set(MBEDTLS_VERSION "${_version_str}")
-        unset(_version_regex)
-        unset(_version_str)
-        unset(_version_header)
-    endif()
+    file(STRINGS "${MBEDTLS_INCLUDE_DIR}/mbedtls/${_mbedtls_version_header}"
+        _mbedtls_version_line REGEX "^#define MBEDTLS_VERSION_STRING ")
+    string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" MbedTLS_VERSION "${_mbedtls_version_line}")
 endif()
 
-# MbedTLS 4.x may ship the crypto library only as tfpsacrypto; accept either.
-if(MBEDCRYPTO_LIBRARY OR TFPSACRYPTO_LIBRARY)
-    set(MBEDTLS_CRYPTO_FOUND TRUE)
+if(MbedTLS_VERSION VERSION_GREATER_EQUAL 4)
+    find_library(TFPSACRYPTO_LIBRARY NAMES tfpsacrypto)
+    set(_mbedtls_crypto "${TFPSACRYPTO_LIBRARY}")
+endif()
+if(NOT _mbedtls_crypto)
+    find_library(MBEDCRYPTO_LIBRARY NAMES mbedcrypto)
+    set(_mbedtls_crypto "${MBEDCRYPTO_LIBRARY}")
 endif()
 
 include(FindPackageHandleStandardArgs)
 find_package_handle_standard_args(MbedTLS
-        REQUIRED_VARS
-        MBEDTLS_INCLUDE_DIR
-        MBEDTLS_LIBRARY
-        MBEDX509_LIBRARY
-        MBEDTLS_CRYPTO_FOUND
-        VERSION_VAR
-        MBEDTLS_VERSION
-)
+    REQUIRED_VARS MBEDTLS_INCLUDE_DIR _mbedtls_crypto VERSION_VAR MbedTLS_VERSION)
 
-if(MBEDTLS_FOUND)
-    set(MBEDTLS_INCLUDE_DIRS ${MBEDTLS_INCLUDE_DIR})
-    set(MBEDTLS_LIBRARIES    ${MBEDTLS_LIBRARY} ${MBEDX509_LIBRARY})
-    if(MBEDCRYPTO_LIBRARY)
-        list(APPEND MBEDTLS_LIBRARIES ${MBEDCRYPTO_LIBRARY})
-    endif()
-    if(TFPSACRYPTO_LIBRARY)
-        list(APPEND MBEDTLS_LIBRARIES ${TFPSACRYPTO_LIBRARY})
-    endif()
+if(MbedTLS_FOUND AND NOT TARGET MbedTLS::Crypto)
+    add_library(MbedTLS::Crypto UNKNOWN IMPORTED)
+    set_target_properties(MbedTLS::Crypto PROPERTIES
+        IMPORTED_LOCATION "${_mbedtls_crypto}"
+        INTERFACE_INCLUDE_DIRECTORIES "${MBEDTLS_INCLUDE_DIR}")
 endif()
 
-mark_as_advanced(MBEDTLS_INCLUDE_DIR MBEDTLS_LIBRARY MBEDX509_LIBRARY MBEDCRYPTO_LIBRARY TFPSACRYPTO_LIBRARY)
+mark_as_advanced(MBEDTLS_INCLUDE_DIR MBEDCRYPTO_LIBRARY TFPSACRYPTO_LIBRARY)

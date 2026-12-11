@@ -61,7 +61,7 @@ Test(b32_decode_test, b32_invalid_input) {
 
     uint8_t *dk = base32_decode (k, len, &err);
 
-    cr_expect_null (dk, "%s");
+    cr_expect_null (dk);
     cr_expect_eq (err, INVALID_B32_INPUT);
 }
 
@@ -73,7 +73,7 @@ Test(b32_decode_test, b32_decode_input_exceeded) {
 
     uint8_t *dk = base32_decode (k, len, &err);
 
-    cr_expect_null (dk, "%s");
+    cr_expect_null (dk);
     cr_expect_eq (err, INVALID_USER_INPUT);
 }
 
@@ -85,7 +85,7 @@ Test(b32_decode_test, b32_decode_input_whitespaces) {
 
     uint8_t *dk = base32_decode (k, strlen(k), &err);
 
-    cr_expect_str_eq (dk, expected, "%s");
+    cr_expect_str_eq (dk, expected);
 }
 
 
@@ -99,7 +99,7 @@ Test(b32_decode_test, b32_decode_encode_null) {
     char* result = base32_encode (binary, 20, &err);
     cr_expect_eq (err, NO_ERROR);
 
-    cr_expect_str_eq (result, token, "%s");
+    cr_expect_str_eq (result, token);
 }
 
 
@@ -108,7 +108,7 @@ Test(b32_decode_test, b32_decode_empty_string) {
 
     uint8_t* binary = base32_decode ("", 0, &err);
     cr_expect_eq (err, EMPTY_STRING);
-    cr_expect_str_eq ((char *)binary, "", "%s");
+    cr_expect_str_eq ((char *)binary, "");
 
     free (binary);
 }

@@ -1,11 +1,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include "../cotp.h"
+#include "base32.h"
 #include "secure_zero.h"
 #include "pct.h"
 
@@ -16,16 +15,6 @@
 static int validate_algo (int algo)   { return (algo == COTP_SHA1 || algo == COTP_SHA256 || algo == COTP_SHA512); }
 static int validate_digits (int d)    { return (d >= MIN_DIGITS && d <= MAX_DIGITS); }
 static int validate_period (int p)    { return (p > 0 && p <= 120); }
-
-// A secret made only of ASCII spaces (or empty) would later be normalized to an
-// empty string by the generators; reject it at the URI boundary instead.
-static int secret_is_blank (const char *s) {
-    if (!s) return 1;
-    for (; *s; s++) {
-        if (*s != ' ') return 0;
-    }
-    return 1;
-}
 
 static int parse_int (const char *s, size_t len, long *out) {
     if (len == 0 || len > 30) return 0;
@@ -44,22 +33,20 @@ void
 cotp_otpauth_uri_free (cotp_otpauth_uri *u)
 {
     if (!u) return;
-    if (u->secret) {
-        cotp_secure_memzero (u->secret, strlen (u->secret));
-        free (u->secret);
-    }
+    cotp_free_secret(u->secret);
     free (u->issuer);
     free (u->account);
     free (u);
 }
 
-cotp_otpauth_uri *
-cotp_otpauth_uri_parse (const char *uri, cotp_error_t *err)
+static cotp_otpauth_uri *
+parse (const char *uri, bool strict, cotp_error_t *err)
 {
     cotp_error_t local_err = NO_ERROR;
     cotp_error_t *errp = err ? err : &local_err;
 
-    if (uri == NULL || strncmp (uri, OTPAUTH_PREFIX, OTPAUTH_PREFIX_LEN) != 0) {
+    if (uri == NULL || !cotp_ascii_equal(uri, OTPAUTH_PREFIX, OTPAUTH_PREFIX_LEN) ||
+        (strict && strchr(uri, '#'))) {
         *errp = INVALID_USER_INPUT;
         return NULL;
     }
@@ -71,9 +58,9 @@ cotp_otpauth_uri_parse (const char *uri, cotp_error_t *err)
     if (!slash) { *errp = INVALID_USER_INPUT; return NULL; }
     size_t type_len = (size_t)(slash - p);
     cotp_otpauth_type type;
-    if (type_len == 4 && strncasecmp (p, "totp", 4) == 0) {
+    if (type_len == 4 && cotp_ascii_equal (p, "totp", 4)) {
         type = COTP_OTPAUTH_TOTP;
-    } else if (type_len == 4 && strncasecmp (p, "hotp", 4) == 0) {
+    } else if (type_len == 4 && cotp_ascii_equal (p, "hotp", 4)) {
         type = COTP_OTPAUTH_HOTP;
     } else {
         *errp = INVALID_USER_INPUT;
@@ -88,17 +75,32 @@ cotp_otpauth_uri_parse (const char *uri, cotp_error_t *err)
     char *label_issuer_raw = NULL;
     char *label_account_raw = NULL;
     if (label_len > 0) {
-        const char *colon = memchr (p, ':', label_len);
-        if (colon) {
-            size_t issuer_len = (size_t)(colon - p);
-            size_t account_len = label_len - issuer_len - 1;
-            label_issuer_raw  = cotp_pct_decode_n (p, issuer_len);
-            label_account_raw = cotp_pct_decode_n (colon + 1, account_len);
-            if (!label_issuer_raw || !label_account_raw) {
-                free (label_issuer_raw);
-                free (label_account_raw);
-                *errp = INVALID_USER_INPUT;
+        size_t separator = 0;
+        size_t split = 0;
+        for (; split < label_len; ++split) {
+            if (p[split] == ':') {
+                separator = 1;
+                break;
+            }
+            if (strict && label_len - split >= 3 && p[split] == '%' &&
+                cotp_ascii_equal(p + split + 1, "3a", 2)) {
+                separator = 3;
+                break;
+            }
+        }
+        if (separator) {
+            size_t account_len = label_len - split - separator;
+            label_issuer_raw = cotp_pct_decode_n(p, split, errp);
+            if (!label_issuer_raw) return NULL;
+            label_account_raw = cotp_pct_decode_n(p + split + separator, account_len, errp);
+            if (!label_account_raw) {
+                free(label_issuer_raw);
                 return NULL;
+            }
+            if (strict) {
+                size_t spaces = strspn(label_account_raw, " ");
+                memmove(label_account_raw, label_account_raw + spaces,
+                        strlen(label_account_raw + spaces) + 1);
             }
             // An empty label issuer (":account") must not shadow &issuer=.
             if (label_issuer_raw[0] == '\0') {
@@ -106,9 +108,17 @@ cotp_otpauth_uri_parse (const char *uri, cotp_error_t *err)
                 label_issuer_raw = NULL;
             }
         } else {
-            label_account_raw = cotp_pct_decode_n (p, label_len);
-            if (!label_account_raw) { *errp = INVALID_USER_INPUT; return NULL; }
+            label_account_raw = cotp_pct_decode_n (p, label_len, errp);
+            if (!label_account_raw) return NULL;
         }
+    }
+
+    if (strict && (!label_account_raw || !label_account_raw[0] || strchr(label_account_raw, ':') ||
+                   (label_issuer_raw && strchr(label_issuer_raw, ':')))) {
+        free(label_issuer_raw);
+        free(label_account_raw);
+        *errp = INVALID_USER_INPUT;
+        return NULL;
     }
 
     cotp_otpauth_uri *u = calloc (1, sizeof (*u));
@@ -126,8 +136,8 @@ cotp_otpauth_uri_parse (const char *uri, cotp_error_t *err)
     u->period  = 30;
     u->counter = 0;
 
-    int saw_secret  = 0;
     int saw_counter = 0;
+    unsigned int seen = 0;
 
     // Query string
     if (qmark) {
@@ -146,37 +156,57 @@ cotp_otpauth_uri_parse (const char *uri, cotp_error_t *err)
             const char *val = eq + 1;
             size_t val_len = seg_len - key_len - 1;
 
-            if (key_len == 6 && strncasecmp (qp, "secret", 6) == 0) {
-                if (u->secret) {
-                    cotp_secure_memzero (u->secret, strlen (u->secret));
-                    free (u->secret);
+            if (strict) {
+                static const char *const keys[] = {"secret", "issuer", "algorithm", "digits", "period", "counter"};
+                for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); ++i) {
+                    if (key_len != strlen(keys[i]) || !cotp_ascii_equal(qp, keys[i], key_len)) continue;
+                    unsigned int bit = 1u << i;
+                    if (seen & bit) {
+                        cotp_otpauth_uri_free(u);
+                        *errp = INVALID_USER_INPUT;
+                        return NULL;
+                    }
+                    seen |= bit;
+                    break;
                 }
-                u->secret = cotp_pct_decode_n (val, val_len);
-                if (!u->secret) { cotp_otpauth_uri_free (u); *errp = INVALID_USER_INPUT; return NULL; }
-                saw_secret = 1;
-            } else if (key_len == 6 && strncasecmp (qp, "issuer", 6) == 0) {
+            }
+
+            if (key_len == 6 && cotp_ascii_equal (qp, "secret", 6)) {
+                cotp_free_secret(u->secret);
+                u->secret = cotp_pct_decode_n (val, val_len, errp);
+                if (!u->secret) { cotp_otpauth_uri_free (u); return NULL; }
+            } else if (key_len == 6 && cotp_ascii_equal (qp, "issuer", 6)) {
                 if (!u->issuer) {
-                    u->issuer = cotp_pct_decode_n (val, val_len);
-                    if (!u->issuer) { cotp_otpauth_uri_free (u); *errp = INVALID_USER_INPUT; return NULL; }
+                    u->issuer = cotp_pct_decode_n (val, val_len, errp);
+                    if (!u->issuer) { cotp_otpauth_uri_free (u); return NULL; }
+                } else if (strict) {
+                    char *issuer = cotp_pct_decode_n(val, val_len, errp);
+                    bool matches = issuer && strcmp(issuer, u->issuer) == 0;
+                    if (issuer && !matches) *errp = INVALID_USER_INPUT;
+                    free(issuer);
+                    if (!matches) {
+                        cotp_otpauth_uri_free(u);
+                        return NULL;
+                    }
                 }
-            } else if (key_len == 9 && strncasecmp (qp, "algorithm", 9) == 0) {
-                if (val_len == 4 && strncasecmp (val, "SHA1", 4) == 0)        u->algo = COTP_SHA1;
-                else if (val_len == 6 && strncasecmp (val, "SHA256", 6) == 0) u->algo = COTP_SHA256;
-                else if (val_len == 6 && strncasecmp (val, "SHA512", 6) == 0) u->algo = COTP_SHA512;
+            } else if (key_len == 9 && cotp_ascii_equal (qp, "algorithm", 9)) {
+                if (val_len == 4 && cotp_ascii_equal (val, "sha1", 4))        u->algo = COTP_SHA1;
+                else if (val_len == 6 && cotp_ascii_equal (val, "sha256", 6)) u->algo = COTP_SHA256;
+                else if (val_len == 6 && cotp_ascii_equal (val, "sha512", 6)) u->algo = COTP_SHA512;
                 else { cotp_otpauth_uri_free (u); *errp = INVALID_ALGO; return NULL; }
-            } else if (key_len == 6 && strncasecmp (qp, "digits", 6) == 0) {
+            } else if (key_len == 6 && cotp_ascii_equal (qp, "digits", 6)) {
                 long v;
                 if (!parse_int (val, val_len, &v) || v < INT_MIN || v > INT_MAX) {
                     cotp_otpauth_uri_free (u); *errp = INVALID_DIGITS; return NULL;
                 }
                 u->digits = (int)v;
-            } else if (key_len == 6 && strncasecmp (qp, "period", 6) == 0) {
+            } else if (key_len == 6 && cotp_ascii_equal (qp, "period", 6)) {
                 long v;
                 if (!parse_int (val, val_len, &v) || v < INT_MIN || v > INT_MAX) {
                     cotp_otpauth_uri_free (u); *errp = INVALID_PERIOD; return NULL;
                 }
                 u->period = (int)v;
-            } else if (key_len == 7 && strncasecmp (qp, "counter", 7) == 0) {
+            } else if (key_len == 7 && cotp_ascii_equal (qp, "counter", 7)) {
                 long v;
                 if (!parse_int (val, val_len, &v)) {
                     cotp_otpauth_uri_free (u); *errp = INVALID_COUNTER; return NULL;
@@ -192,15 +222,26 @@ cotp_otpauth_uri_parse (const char *uri, cotp_error_t *err)
     }
 
     // Final validation
-    if (!saw_secret || secret_is_blank (u->secret)) {
-        cotp_otpauth_uri_free (u);
-        *errp = INVALID_USER_INPUT;
+    size_t encoded_len, decoded_len;
+    *errp = cotp_check_otp_secret(u->secret, &encoded_len, &decoded_len);
+    if (*errp != NO_ERROR) {
+        if (*errp == EMPTY_STRING) *errp = INVALID_USER_INPUT;
+        cotp_otpauth_uri_free(u);
         return NULL;
     }
-    if (!is_string_valid_b32 (u->secret)) {
-        cotp_otpauth_uri_free (u);
-        *errp = INVALID_B32_INPUT;
-        return NULL;
+    if (strict) {
+        uint8_t *key = cotp_base32_decode_bytes(u->secret, encoded_len, &decoded_len, errp);
+        if (!key) {
+            cotp_otpauth_uri_free(u);
+            return NULL;
+        }
+        cotp_secure_memzero(key, decoded_len);
+        free(key);
+        if (u->digits != 6 && u->digits != 8) {
+            cotp_otpauth_uri_free(u);
+            *errp = INVALID_DIGITS;
+            return NULL;
+        }
     }
     if (!validate_algo (u->algo))   { cotp_otpauth_uri_free (u); *errp = INVALID_ALGO;   return NULL; }
     if (!validate_digits (u->digits)) { cotp_otpauth_uri_free (u); *errp = INVALID_DIGITS; return NULL; }
@@ -216,15 +257,36 @@ cotp_otpauth_uri_parse (const char *uri, cotp_error_t *err)
     return u;
 }
 
+cotp_otpauth_uri *cotp_otpauth_uri_parse(const char *uri, cotp_error_t *err)
+{
+    return parse(uri, false, err);
+}
+
+cotp_otpauth_uri *cotp_otpauth_uri_parse_strict(const char *uri, cotp_error_t *err)
+{
+    return parse(uri, true, err);
+}
+
 char *
 cotp_otpauth_uri_build (const cotp_otpauth_uri *u, cotp_error_t *err)
 {
     cotp_error_t local_err = NO_ERROR;
     cotp_error_t *errp = err ? err : &local_err;
 
-    if (!u || secret_is_blank (u->secret))                                         { *errp = INVALID_USER_INPUT; return NULL; }
-    if (u->type != COTP_OTPAUTH_TOTP && u->type != COTP_OTPAUTH_HOTP)               { *errp = INVALID_USER_INPUT; return NULL; }
-    if (!is_string_valid_b32 (u->secret))                                           { *errp = INVALID_B32_INPUT;  return NULL; }
+    if (!u) {
+        *errp = INVALID_USER_INPUT;
+        return NULL;
+    }
+    if (u->type != COTP_OTPAUTH_TOTP && u->type != COTP_OTPAUTH_HOTP) {
+        *errp = INVALID_USER_INPUT;
+        return NULL;
+    }
+    size_t encoded_len, decoded_len;
+    *errp = cotp_check_otp_secret(u->secret, &encoded_len, &decoded_len);
+    if (*errp != NO_ERROR) {
+        if (*errp == EMPTY_STRING) *errp = INVALID_USER_INPUT;
+        return NULL;
+    }
     if (!validate_algo (u->algo))                                                   { *errp = INVALID_ALGO;       return NULL; }
     if (!validate_digits (u->digits))                                               { *errp = INVALID_DIGITS;     return NULL; }
     if (u->type == COTP_OTPAUTH_TOTP && !validate_period (u->period))               { *errp = INVALID_PERIOD;     return NULL; }
@@ -241,7 +303,7 @@ cotp_otpauth_uri_build (const cotp_otpauth_uri *u, cotp_error_t *err)
     char *enc_secret        = cotp_pct_encode (u->secret);
 
     if (!enc_secret || (u->issuer && !enc_issuer) || (u->account && !enc_account_label)) {
-        free (enc_issuer); free (enc_account_label); free (enc_secret);
+        free (enc_issuer); free (enc_account_label); cotp_free_secret (enc_secret);
         *errp = MEMORY_ALLOCATION_ERROR;
         return NULL;
     }
@@ -269,14 +331,14 @@ cotp_otpauth_uri_build (const cotp_otpauth_uri *u, cotp_error_t *err)
                       enc_issuer ? enc_issuer : "");
     }
     if (n < 0) {
-        free (enc_issuer); free (enc_account_label); free (enc_secret);
+        free (enc_issuer); free (enc_account_label); cotp_free_secret (enc_secret);
         *errp = MEMORY_ALLOCATION_ERROR;
         return NULL;
     }
 
     char *out = malloc ((size_t)n + 1);
     if (!out) {
-        free (enc_issuer); free (enc_account_label); free (enc_secret);
+        free (enc_issuer); free (enc_account_label); cotp_free_secret (enc_secret);
         *errp = MEMORY_ALLOCATION_ERROR;
         return NULL;
     }
@@ -303,7 +365,7 @@ cotp_otpauth_uri_build (const cotp_otpauth_uri *u, cotp_error_t *err)
 
     free (enc_issuer);
     free (enc_account_label);
-    free (enc_secret);
+    cotp_free_secret (enc_secret);
 
     *errp = NO_ERROR;
     return out;

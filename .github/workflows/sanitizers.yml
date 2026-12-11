@@ -50,15 +50,15 @@ jobs:
         run: |
           sudo apt update
           sudo DEBIAN_FRONTEND=noninteractive apt -y install \
-            cmake clang libgcrypt20-dev
+            cmake clang libgcrypt20-dev libcriterion-dev
 
       - name: Configure (Clang + libFuzzer + ASan + UBSan)
         run: |
           mkdir build && cd build
-          CC=clang cmake -DCOTP_BUILD_FUZZERS=ON ..
+          CC=clang cmake -DCOTP_BUILD_FUZZERS=ON -DBUILD_TESTS=ON ..
 
       - name: Build fuzzers
-        run: cmake --build build --parallel --target fuzz_base32_decode fuzz_base32_encode fuzz_get_totp_at fuzz_otpauth_uri fuzz_yaotp_uri
+        run: cmake --build build --parallel
 
       - name: Smoke run each fuzzer for 30s
         env:
@@ -68,5 +68,32 @@ jobs:
           ./build/fuzz/fuzz_base32_decode -max_total_time=30
           ./build/fuzz/fuzz_base32_encode -max_total_time=30
           ./build/fuzz/fuzz_get_totp_at   -max_total_time=30
-          ./build/fuzz/fuzz_otpauth_uri   -max_total_time=30
-          ./build/fuzz/fuzz_yaotp_uri     -max_total_time=30
+          cp -r fuzz/corpus "$RUNNER_TEMP/cotp-corpus"
+          ./build/fuzz/fuzz_otpauth_uri   "$RUNNER_TEMP/cotp-corpus/otpauth" -max_total_time=30
+          ./build/fuzz/fuzz_yaotp_uri     "$RUNNER_TEMP/cotp-corpus/yaotp" -max_total_time=30
+
+
+  installed-package:
+    name: Installed consumer (${{ matrix.shared }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shared: ['ON', 'OFF']
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt update
+          sudo apt install -y cmake pkgconf libgcrypt20-dev
+          cmake -S . -B build -DBUILD_SHARED_LIBS=${{ matrix.shared }} \
+            -DCOTP_ENABLE_VALIDATION=ON -DCMAKE_INSTALL_LIBDIR=lib
+          cmake --build build --parallel
+          prefix="$RUNNER_TEMP/cotp-install"
+          cmake --install build --prefix "$prefix"
+          cmake -S tests/package -B consumer -DCMAKE_PREFIX_PATH="$prefix"
+          cmake --build consumer
+          ctest --test-dir consumer --output-on-failure
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+          export LD_LIBRARY_PATH="$prefix/lib"
+          compile_flags=$(pkg-config --cflags --libs --static cotp)
+          cc tests/package/main.c $compile_flags -o "$RUNNER_TEMP/cotp-pkgconfig"
+          "$RUNNER_TEMP/cotp-pkgconfig"
